@@ -35,6 +35,9 @@ function timetable(lineCode, station, dir) {
 }
 
 function nextArrivals(lineCode, station, dir, now, count) {
+  // 优先：上游逐班真实时刻表（docs/tt/{code}.json）
+  const real = realArrivals(lineCode, station, dir, now, count);
+  if (real) return real;
   const tt = timetable(lineCode, station, dir);
   if (!tt.length) return null;
   const res = [];
@@ -42,6 +45,42 @@ function nextArrivals(lineCode, station, dir, now, count) {
     if (t >= now) { res.push(t); if (res.length >= count) return res; }
   }
   return res; // 可能不足 count（末班之后）
+}
+
+/* ---------- 真实时刻表（逐班到站时刻） ---------- */
+const ttCache = new Map(); // lineCode -> 时刻表对象 | null（不存在）
+
+async function loadTT(lineCode) {
+  if (ttCache.has(lineCode)) return ttCache.get(lineCode);
+  const d = new Date();
+  const suffix = (d.getDay() === 0 || d.getDay() === 6) ? "_we" : "";
+  try {
+    const r = await fetch(`./tt/${lineCode}${suffix}.json`);
+    if (!r.ok) throw new Error(r.status);
+    const tt = await r.json();
+    ttCache.set(lineCode, tt);
+  } catch (e) {
+    ttCache.set(lineCode, null);
+  }
+  return ttCache.get(lineCode);
+}
+
+function hasRealTT(lineCode, station, dir) {
+  const tt = ttCache.get(lineCode);
+  return !!(tt && tt[dir] && tt[dir][station.name]);
+}
+
+function realArrivals(lineCode, station, dir, now, count) {
+  const tt = ttCache.get(lineCode);
+  const arr = tt && tt[dir] && tt[dir][station.name];
+  if (!arr) return null;
+  const res = [];
+  for (let raw of arr) {
+    // 跨零点末班（0-5 点）在晚间查询时视为 +1440
+    const t = raw < 300 && now >= 1200 ? raw + 1440 : raw;
+    if (t >= now) { res.push(t); if (res.length >= count) return res; }
+  }
+  return res;
 }
 
 /* ---------- 状态 ---------- */
@@ -121,6 +160,7 @@ function renderHome() {
     }
   }
   $("genTime").textContent = DATA.generated;
+  for (const code of new Set(favs().map((x) => x.lineCode))) loadTT(code); // 预热真实时刻表
   updateFavLive();
   clearInterval(homeTimer);
   homeTimer = setInterval(updateFavLive, 15000);
@@ -217,7 +257,8 @@ function renderStationList(query) {
 /* ---------- 结果页 ---------- */
 let resultTimer = null;
 
-function renderResult() {
+async function renderResult() {
+  await loadTT(state.lineCode);
   const line = DATA.lines[state.lineCode];
   const st = line.stations[state.stationIdx];
   const dirName = state.dir === "A" ? line.dirA : line.dirB;
@@ -255,7 +296,8 @@ function renderResult() {
       }
       const f = state.dir === "A" ? st.first : st.firstB;
       const l = state.dir === "A" ? st.last : st.lastB;
-      meta.innerHTML = `本站运营 <b>${fmtH(f)}</b> – <b>${fmtH(l)}</b> · 官方首末班数据，班次为间隔推算`;
+      const real = hasRealTT(state.lineCode, st, state.dir);
+      meta.innerHTML = `本站运营 <b>${fmtH(f)}</b> – <b>${fmtH(l)}</b> · ${real ? "按官方时刻表（含区间车），实际到站可能有 ±2 分钟偏差" : "官方首末班数据，班次为间隔推算"}`;
     }
   };
   paint();
