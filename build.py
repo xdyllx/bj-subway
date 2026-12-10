@@ -117,15 +117,8 @@ def build_timetables(lines):
 
 
 def map_direction(line, trains):
-    """上游某方向 -> 'A'/'B'。先按终点站众数匹配方向标签，失败则用站序走向。"""
+    """上游某方向 -> 'A'/'B'。站序走向优先（环线终点标签有歧义），分裂时用终点众数仲裁。"""
     idx = {s["name"]: i for i, s in enumerate(line["stations"])}
-    dests = Counter(seq[-1][0] for seq in trains.values() if seq)
-    if dests:
-        mode_dest = dests.most_common(1)[0][0]
-        if mode_dest == line["dirA"]:
-            return "A"
-        if mode_dest == line["dirB"]:
-            return "B"
     signs = []
     for seq in trains.values():
         deltas = []
@@ -140,7 +133,19 @@ def map_direction(line, trains):
             signs.append(1 if sum(deltas) > 0 else -1)
     if not signs:
         return None
-    return "A" if signs.count(1) > len(signs) / 2 else "B"
+    by_seq = "A" if signs.count(1) > len(signs) / 2 else "B"
+    # 站序走向一致（少数派 <= 20%）时直接采用
+    if min(signs.count(1), signs.count(-1)) <= len(signs) * 0.2:
+        return by_seq
+    # 分裂时用终点站众数仲裁
+    dests = Counter(seq[-1][0] for seq in trains.values() if seq)
+    if dests:
+        mode_dest = dests.most_common(1)[0][0]
+        if mode_dest == line["dirA"]:
+            return "A"
+        if mode_dest == line["dirB"]:
+            return "B"
+    return by_seq
 
 
 if __name__ == "__main__":
