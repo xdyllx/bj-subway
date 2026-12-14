@@ -160,8 +160,8 @@ function renderHome() {
     }
   }
   $("genTime").textContent = DATA.generated;
-  for (const code of new Set(favs().map((x) => x.lineCode))) loadTT(code); // 预热真实时刻表
-  updateFavLive();
+  // 预热真实时刻表，全部就绪后再首次填数（避免 fetch 完成前误用间隔推算值）
+  Promise.all([...new Set(favs().map((x) => x.lineCode))].map(loadTT)).then(() => updateFavLive());
   clearInterval(homeTimer);
   homeTimer = setInterval(updateFavLive, 15000);
 }
