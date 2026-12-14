@@ -6,45 +6,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtH = (m) => `${Math.floor((m % 1440) / 60)}:${String(m % 60).padStart(2, "0")}`;
 
-/* ---------- 推算引擎 ---------- */
-function headwayAt(lineCode, minutes) {
-  const hw = DATA.lines[lineCode].headways;
-  const d = new Date();
-  const weekend = d.getDay() === 0 || d.getDay() === 6;
-  const h = Math.floor(minutes / 60);
-  const peak = weekend ? (h >= 8 && h < 11) || (h >= 16 && h < 19)
-                       : (h >= 7 && h < 9) || (h >= 17 && h < 19);
-  const table = (weekend && hw.weekend) ? hw.weekend : hw.weekday;
-  if (h >= (table.eveningFrom != null ? table.eveningFrom : 20)) return table.evening || table.daytime;
-  return peak ? table.peak : table.daytime;
-}
-
-// 生成某站某方向当日的班次时刻（分钟数数组）
-function timetable(lineCode, station, dir) {
-  const first = dir === "A" ? station.first : station.firstB;
-  const last = dir === "B" ? station.lastB : station.last;
-  if (first == null || last == null || last <= first) return [];
-  const out = [first];
-  let t = first;
-  while (true) {
-    t += headwayAt(lineCode, t);
-    if (t > last) break;
-    out.push(t);
-  }
-  return out;
-}
-
+/* ---------- 班次引擎（真实时刻表） ---------- */
 function nextArrivals(lineCode, station, dir, now, count) {
-  // 优先：上游逐班真实时刻表（docs/tt/{code}.json）
-  const real = realArrivals(lineCode, station, dir, now, count);
-  if (real) return real;
-  const tt = timetable(lineCode, station, dir);
-  if (!tt.length) return null;
-  const res = [];
-  for (const t of tt) {
-    if (t >= now) { res.push(t); if (res.length >= count) return res; }
-  }
-  return res; // 可能不足 count（末班之后）
+  return realArrivals(lineCode, station, dir, now, count); // 可能 null（未加载）或不足 count（末班之后）
 }
 
 /* ---------- 真实时刻表（逐班到站时刻） ---------- */
@@ -63,11 +27,6 @@ async function loadTT(lineCode) {
     ttCache.set(lineCode, null);
   }
   return ttCache.get(lineCode);
-}
-
-function hasRealTT(lineCode, station, dir) {
-  const tt = ttCache.get(lineCode);
-  return !!(tt && tt[dir] && tt[dir][station.name]);
 }
 
 function realArrivals(lineCode, station, dir, now, count) {
@@ -176,6 +135,13 @@ function updateFavLive() {
     const st = line.stations[f.stationIdx];
     const arr = nextArrivals(f.lineCode, st, f.dir, nowMin, 2);
     const q = (slot) => card.querySelector(`[data-slot="${slot}"]`);
+    if (!ttCache.get(f.lineCode)) { // 时刻表加载失败：明确提示，不猜数据
+      q("main").textContent = "--";
+      q("mainT").textContent = "时刻表未加载";
+      q("next").textContent = "--";
+      q("nextT").textContent = "刷新重试";
+      continue;
+    }
     if (!arr || arr.length === 0) {
       q("main").textContent = "已收班";
       q("mainT").textContent = `明日 ${fmtH(f.dir === "A" ? st.first : st.firstB)}`;
@@ -274,6 +240,14 @@ async function renderResult() {
     const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
     const arrivals = nextArrivals(state.lineCode, st, state.dir, nowMin, 2);
     const meta = $("rMeta");
+    if (!ttCache.get(state.lineCode)) { // 加载失败：明确提示，不回退推算
+      $("rMainMin").textContent = "--";
+      $("rMainClock").textContent = "";
+      $("rNextMin").textContent = "--";
+      $("rNextClock").textContent = "";
+      meta.innerHTML = "时刻表加载失败，请下拉刷新页面重试";
+      return;
+    }
     if (!arrivals || arrivals.length === 0) {
       // 今日运营结束，显示明日首班
       const f = state.dir === "A" ? st.first : st.firstB;
@@ -296,8 +270,7 @@ async function renderResult() {
       }
       const f = state.dir === "A" ? st.first : st.firstB;
       const l = state.dir === "A" ? st.last : st.lastB;
-      const real = hasRealTT(state.lineCode, st, state.dir);
-      meta.innerHTML = `本站运营 <b>${fmtH(f)}</b> – <b>${fmtH(l)}</b> · ${real ? "按官方时刻表（含区间车），实际到站可能有 ±2 分钟偏差" : "官方首末班数据，班次为间隔推算"}`;
+      meta.innerHTML = `本站运营 <b>${fmtH(f)}</b> – <b>${fmtH(l)}</b> · 按官方时刻表（含区间车），实际到站可能有 ±2 分钟偏差`;
     }
   };
   paint();
